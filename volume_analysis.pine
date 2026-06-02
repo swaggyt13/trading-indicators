@@ -1,0 +1,271 @@
+//@version=5
+indicator("TJ Essentials - Daily Swing V4.6 Pro", shorttitle="TJ Swing", overlay=false, max_labels_count=500)
+
+// ==========================================
+// ===== INPUTS =============================
+// ==========================================
+
+var string G_MA  = "Moving Averages"
+emaFastLen       = input.int(10,  "10 EMA",  group=G_MA)
+emaMidLen        = input.int(20,  "20 EMA",  group=G_MA)
+smaMidLen        = input.int(50,  "50 SMA",  group=G_MA)
+smaLongLen       = input.int(200, "200 SMA", group=G_MA)
+
+var string G_VOL = "Volume Settings"
+volLen           = input.int(50,    "Volume Baseline Length",         group=G_VOL)
+dolVolSmooth     = input.int(10,    "Dollar Volume Smoothing",        group=G_VOL, minval=0, tooltip="Dampens gap open noise on dollar volume.")
+relVolHigh       = input.float(2.0, "Institutional Volume Threshold", group=G_VOL, step=0.1, tooltip="Bright Blue fires above this.")
+relVolMed        = input.float(1.25,"Breakout Volume Threshold",      group=G_VOL, step=0.1, tooltip="Strong Green fires above this.")
+climaxVolThresh  = input.float(3.5, "Climax Volume Threshold",        group=G_VOL, step=0.1)
+dryVolThresh     = input.float(0.85,"Dry Up Volume Max",              group=G_VOL, step=0.05)
+narrowRangeLen   = input.int(10,    "Narrow Range Lookback",          group=G_VOL, tooltip="Evaluates range compression over this rolling window.")
+
+var string G_RS  = "Relative Strength"
+rsBenchmark      = input.string("SPY", "RS Benchmark", group=G_RS, tooltip="Compare stock performance vs this index. Use SPY or QQQ.")
+rsLen            = input.int(20, "RS Lookback (bars)", group=G_RS, tooltip="Moving average window for relative ratio smoothing.")
+
+var string G_HUD = "Display"
+useDollarVol     = input.bool(true, "Use Dollar Volume Blend",  group=G_HUD)
+showSignals      = input.bool(true, "Show Signal Markers",      group=G_HUD)
+showTable        = input.bool(true, "Show HUD Table",           group=G_HUD)
+
+// ==========================================
+// ===== MOVING AVERAGES ====================
+// ==========================================
+
+ema10  = ta.ema(close, emaFastLen)
+ema20  = ta.ema(close, emaMidLen)
+sma50  = ta.sma(close, smaMidLen)
+sma200 = ta.sma(close, smaLongLen)
+
+plot(ema10,  "10 EMA",  color=color.yellow, display=display.data_window + display.none)
+plot(ema20,  "20 EMA",  color=color.aqua,   display=display.data_window + display.none)
+plot(sma50,  "50 SMA",  color=color.purple, display=display.data_window + display.none)
+plot(sma200, "200 SMA", color=color.lime,   display=display.data_window + display.none)
+
+// ==========================================
+// ===== TREND STACK ========================
+// ==========================================
+
+bool trendStacked = (close > ema10) and (ema10 > ema20) and (ema20 > sma50) and (sma50 > sma200)
+string trendText  = trendStacked ? "ALIGNED" : "DISRUPTED"
+color  trendColor = trendStacked ? color.rgb(35, 75, 40) : color.rgb(130, 40, 30)
+
+// ==========================================
+// ===== 52 WEEK HIGH PROXIMITY =============
+// ==========================================
+
+high252     = ta.highest(high, 252)
+pctFromHigh = high252 == 0 ? 0.0 : ((high252 - close) / high252) * 100.0
+// nearHigh informs the table only, does not gate any signals
+bool nearHigh = pctFromHigh <= 25.0
+highText    = str.tostring(pctFromHigh, "#.1") + "% off high"
+highColor   = pctFromHigh <= 10.0 ? color.rgb(35, 75, 40) :
+              pctFromHigh <= 25.0 ? color.rgb(130, 100, 20) :
+              color.rgb(130, 40, 30)
+
+// ==========================================
+// ===== RELATIVE STRENGTH ==================
+// ==========================================
+
+benchClose = request.security(rsBenchmark, timeframe.period, close)
+rsRatio    = benchClose == 0 ? 1.0 : close / benchClose
+rsMA       = ta.sma(rsRatio, rsLen)
+// rsLeading informs the table only, does not gate any signals
+bool rsLeading = rsRatio > rsMA
+
+stockReturn = close[rsLen] == 0 ? 0.0 : (close - close[rsLen]) / close[rsLen]
+benchReturn = benchClose[rsLen] == 0 ? 0.0 : (benchClose - benchClose[rsLen]) / benchClose[rsLen]
+rsSpread    = stockReturn - benchReturn
+rsText      = rsLeading ? "LEADING +" + str.tostring(rsSpread * 100, "#.1") + "%" : "LAGGING " + str.tostring(rsSpread * 100, "#.1") + "%"
+rsColor     = rsLeading ? color.rgb(35, 75, 40) : color.rgb(130, 40, 30)
+
+// ==========================================
+// ===== VOLUME CORE ========================
+// ==========================================
+
+volAvg       = ta.sma(volume, volLen)
+relVol       = volAvg == 0 ? 1.0 : volume / volAvg
+
+dollarVol    = close * volume
+avgDollarVol = ta.sma(dollarVol, volLen + dolVolSmooth)
+relDollarVol = avgDollarVol == 0 ? 1.0 : dollarVol / avgDollarVol
+
+activity     = useDollarVol ? relVol * 0.75 + relDollarVol * 0.25 : relVol
+
+// ==========================================
+// ===== ATR & RANGE EXPANSION ==============
+// ==========================================
+
+atrVal   = ta.atr(14)
+rangeNow = high - low
+atrMult  = atrVal == 0 ? 0.0 : rangeNow / atrVal
+atrText  = str.tostring(atrMult, "#.##") + "x ATR"
+atrColor = atrMult >= 1.5 ? color.rgb(35, 75, 40) :
+           atrMult >= 1.0 ? color.rgb(80, 80, 80) :
+           color.rgb(130, 40, 30)
+
+// ==========================================
+// ===== CANDLE QUALITY =====================
+// ==========================================
+
+barRange      = high - low
+safeRange     = barRange == 0 ? syminfo.mintick : barRange
+closeLocation = (close - low) / safeRange
+bodyStrength  = math.abs(close - open) / safeRange
+
+upDay     = close >= close[1]
+downDay   = close < close[1]
+greenBody = close > open
+redBody   = close < open
+
+// ==========================================
+// ===== HYBRID VCP SQUEEZE ENGINE ==========
+// ==========================================
+
+// Global contraction: range below 65% of 20 bar average
+avgRange        = ta.sma(rangeNow, 20)
+bool vcpContraction = rangeNow < avgRange * 0.65
+
+// Local tightness: dynamic percentile rank, bottom 30% of range bars
+pctThreshold    = ta.percentile_nearest_rank(rangeNow, narrowRangeLen, 30.0)
+bool localTight = rangeNow <= pctThreshold
+
+// Both required: genuine compression, not just a random quiet day
+bool narrowRange = vcpContraction and localTight
+
+// ==========================================
+// ===== SIGNAL HIERARCHY ===================
+// ==========================================
+
+bool climaxVolume = activity >= climaxVolThresh
+
+// Bright Blue: trend, volume, candle quality
+// nearHigh and rsLeading are context only, not gates
+bool brightBlue = upDay
+                  and greenBody
+                  and activity >= relVolHigh
+                  and closeLocation >= 0.60
+                  and bodyStrength  >= 0.25
+                  and trendStacked
+                  and not climaxVolume
+
+// Strong Green: accumulation without full trend alignment
+bool strongGreen = upDay
+                   and closeLocation >= 0.55
+                   and activity >= relVolMed
+                   and not brightBlue
+                   and not climaxVolume
+
+bool normalGreen = upDay and not brightBlue and not strongGreen and not climaxVolume
+
+// Bright Red: institutional distribution
+bool brightRed = downDay
+                 and redBody
+                 and activity >= relVolHigh
+                 and closeLocation <= 0.28
+                 and bodyStrength  >= 0.45
+                 and not climaxVolume
+
+bool normalRed = downDay and activity >= relVolMed and not brightRed and not climaxVolume
+bool darkRed   = downDay and not brightRed and not normalRed and not climaxVolume
+
+// Dry Up: VCP compression states
+bool dryUp       = relVol <= dryVolThresh and narrowRange and not climaxVolume
+bool strongDryUp = relVol <= dryVolThresh * 0.9 and narrowRange and bodyStrength <= 0.45 and not climaxVolume
+
+// Compound setups
+bool volBurst      = brightBlue and narrowRange
+bool offTrendAccum = strongGreen and activity >= relVolHigh
+
+// ==========================================
+// ===== COLOR ASSIGNMENT ===================
+// ==========================================
+
+color volColor = climaxVolume ? color.rgb(255, 215, 0)  :
+                 strongDryUp  ? color.rgb(180, 95, 215) :
+                 dryUp        ? color.rgb(155, 80, 200) :
+                 brightBlue   ? color.rgb(80, 185, 255) :
+                 strongGreen  ? color.rgb(80, 150, 70)  :
+                 normalGreen  ? color.rgb(35, 75, 40)   :
+                 brightRed    ? color.rgb(210, 45, 35)  :
+                 normalRed    ? color.rgb(130, 40, 30)  :
+                 darkRed      ? color.rgb(55, 18, 16)   : color.gray
+
+string stateText = climaxVolume ? "Climax Vol"   :
+                   brightBlue   ? "Bright Blue"   :
+                   strongGreen  ? "Strong Green"  :
+                   normalGreen  ? "Green"         :
+                   brightRed    ? "Bright Red"    :
+                   normalRed    ? "Red"           :
+                   darkRed      ? "Dark Red"      :
+                   strongDryUp  ? "Strong Dry Up" :
+                   dryUp        ? "Dry Up"        : "Normal"
+
+// ==========================================
+// ===== BIAS PREDICTION ====================
+// ==========================================
+
+// Bullish: trend aligned + RS leading + accumulation signal
+bool biasBull = trendStacked and rsLeading and (brightBlue or strongGreen or dryUp or strongDryUp or volBurst)
+
+// Bearish: trend broken + distribution signal
+bool biasBear = not trendStacked and (brightRed or normalRed or darkRed)
+
+string biasText  = biasBull ? "Bullish (NFA)" : biasBear ? "Bearish (NFA)" : "Neutral (NFA)"
+color  biasColor = biasBull ? color.rgb(35, 75, 40) : biasBear ? color.rgb(130, 40, 30) : color.rgb(60, 60, 60)
+
+// ==========================================
+// ===== PLOTS ==============================
+// ==========================================
+
+plot(volume, "Volume", style=plot.style_columns, color=volColor, linewidth=3)
+plot(volAvg, "Volume Baseline", color=color.white, linewidth=2)
+
+plotshape(showSignals and volBurst,                    title="Vol Burst",    style=shape.labelup,      location=location.bottom, color=color.white,             size=size.small, text="B", textcolor=color.black)
+plotshape(showSignals and brightBlue and not volBurst, title="Bright Blue",  style=shape.triangleup,   location=location.bottom, color=color.rgb(80, 185, 255), size=size.small)
+plotshape(showSignals and strongDryUp,                 title="Strong Dry Up",style=shape.circle,       location=location.bottom, color=color.rgb(180, 95, 215), size=size.tiny)
+plotshape(showSignals and brightRed,                   title="Bright Red",   style=shape.triangledown, location=location.top,    color=color.rgb(210, 45, 35),  size=size.small)
+plotshape(showSignals and climaxVolume,                title="Climax",       style=shape.diamond,      location=location.top,    color=color.rgb(255, 215, 0),  size=size.small)
+
+// ==========================================
+// ===== HUD TABLE ==========================
+// ==========================================
+
+var table t = table.new(position.top_right, 2, 8, border_width=1)
+
+if barstate.islast and showTable
+    table.cell(t, 0, 0, "TJ Swing",      text_color=color.white, bgcolor=color.black)
+    table.cell(t, 1, 0, syminfo.ticker,   text_color=color.white, bgcolor=color.black)
+
+    table.cell(t, 0, 1, "Trend Stack",   text_color=color.white)
+    table.cell(t, 1, 1, trendText,       text_color=color.white, bgcolor=trendColor)
+
+    table.cell(t, 0, 2, "RS vs " + rsBenchmark, text_color=color.white)
+    table.cell(t, 1, 2, rsText,          text_color=color.white, bgcolor=rsColor)
+
+    table.cell(t, 0, 3, "52W High",      text_color=color.white)
+    table.cell(t, 1, 3, highText,        text_color=color.white, bgcolor=highColor)
+
+    table.cell(t, 0, 4, "Rel Vol",       text_color=color.white)
+    table.cell(t, 1, 4, str.tostring(relVol, "#.##") + "x", text_color=color.white)
+
+    table.cell(t, 0, 5, "ATR Expansion", text_color=color.white)
+    table.cell(t, 1, 5, atrText,         text_color=color.white, bgcolor=atrColor)
+
+    table.cell(t, 0, 6, "Vol State",     text_color=color.white)
+    table.cell(t, 1, 6, stateText,       text_color=color.white, bgcolor=volColor)
+
+    table.cell(t, 0, 7, "Bias",          text_color=color.white)
+    table.cell(t, 1, 7, biasText,        text_color=color.white, bgcolor=biasColor)
+
+// ==========================================
+// ===== ALERTS =============================
+// ==========================================
+
+alertcondition(volBurst,      title="TJ Vol Burst Setup",        message="{{ticker}} breakout bar out of squeeze with institutional volume. Highest quality daily swing setup.")
+alertcondition(brightBlue,    title="TJ Bright Blue",            message="{{ticker}} bright blue institutional accumulation bar with trend stack confirmed.")
+alertcondition(offTrendAccum, title="TJ Off-Trend Accumulation", message="{{ticker}} high volume accumulation before trend stack alignment. Early stage setup.")
+alertcondition(strongDryUp,   title="TJ Strong Dry Up",          message="{{ticker}} VCP dry-up squeeze. Watch for breakout.")
+alertcondition(brightRed,     title="TJ Bright Red",             message="{{ticker}} institutional distribution bar. Potential exit signal.")
+alertcondition(climaxVolume,  title="TJ Climax Volume",          message="{{ticker}} climax volume event. Assess context before acting.")
