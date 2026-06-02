@@ -1,4 +1,4 @@
-# TJ Essentials - Daily Swing V4.6 Pro
+# TJ Essentials - Daily Swing 
 
 A Pine Script v5 indicator for TradingView built for daily swing trading. It combines volume analysis, trend structure, relative strength, and VCP squeeze detection into a single panel with a live HUD table.
 
